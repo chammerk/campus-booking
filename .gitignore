@@ -10,3 +10,4 @@ htmlcov/
 runtime/
 .vscode/
 *.log
+*.zip

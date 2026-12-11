@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Path
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
@@ -141,10 +141,17 @@ def create_room(
 
 @router.delete("/rooms/{room_id}")
 def delete_room(
-    room_id: int,
+    room_id: int = Path(..., gt=0, le=2147483647),
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=255),
     db: Session = Depends(get_db),
     admin: UserResponse = Depends(require_admin)
 ):
+    record_id, cached = claim_key(db, admin.id, idempotency_key, {
+        "operation": "deactivate_room", "room_id": room_id
+    })
+    if cached is not None:
+        return cached
+
     room = db.scalar(
         select(Room)
         .where(Room.id == room_id)
@@ -174,6 +181,7 @@ def delete_room(
         )
 
     room.is_active = False
+    response = {"message": "Room deactivated"}
+    save_response(db, record_id, response, 200)
     db.commit()
-
-    return {"message": "Room deactivated"}
+    return response
