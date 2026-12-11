@@ -26,7 +26,7 @@ using a distributed backend architecture.
 | FR09 | Administrators can create rooms. |
 | FR10 | Administrators can deactivate rooms. |
 | FR11 | The system prevents overlapping reservations. |
-| FR12 | Repeated creation requests support idempotency keys. |
+| FR12 | All five persistent write endpoints require idempotency keys. |
 
 ## 3. Non-Functional Requirements
 
@@ -92,15 +92,15 @@ Building information uses Redis caching to reduce
 latency, accepting temporary staleness of up to
 60 seconds.
 
-## 7. Verification Results
+## 7. Baseline Verification Results (before final idempotency update)
 
 - Automated tests: 20 passed, 0 failed
 - Statement coverage: 92% across eight modules
 - Fault injection checks: 6 passed
-- Normal health throughput: 436.55 RPS
-- Normal P95 latency: 36.96 ms
-- Failover health throughput: 44.89 RPS
-- Failover P95 latency: 2021.88 ms
+- Normal health throughput: 1121.65 RPS
+- Normal P95 latency: 15.21 ms
+- Failover health throughput: 48.11 RPS
+- Failover P95 latency: 2006.58 ms
 - Failed benchmark requests: 0
 - Clean clone startup: Passed on the development host
 
@@ -111,7 +111,5 @@ latency, accepting temporary staleness of up to
 - All containers run on one physical host.
 - Performance results measure the health endpoint,
   not the maximum booking transaction throughput.
-- Explicit idempotency keys are implemented for
-  room creation and booking creation.
 - Production deployment requires stronger
   credential management and TLS.

@@ -1,6 +1,6 @@
 
 import os
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Header
 from sqlalchemy import text, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -14,7 +14,8 @@ from auth import get_current_user, require_admin
 from bookings import router as bookings_router
 
 from database import engine, get_db
-from models import User, Role
+from models import User, Role, IdempotencyKey
+from idempotency import claim_key, save_response, fingerprint
 from schemas import UserRegister, UserResponse
 from security import hash_password
 
@@ -60,6 +61,7 @@ def database_check():
 )
 def register(
     data: UserRegister,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=255),
     db: Session = Depends(get_db)
 ):
     role = db.scalar(
@@ -73,6 +75,7 @@ def register(
         )
 
     email = str(data.email).lower()
+    payload = {"operation": "register", "email": email, "full_name": data.full_name}
 
     statement = (
         insert(User)
@@ -91,20 +94,31 @@ def register(
     user_id = db.scalar(statement)
 
     if user_id is None:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="Email already registered"
-        )
+        # A conflicting insert waits for a concurrent registration to finish.
+        existing_user = db.scalar(select(User).where(User.email == email))
+        record = db.scalar(select(IdempotencyKey).where(
+            IdempotencyKey.user_id == existing_user.id,
+            IdempotencyKey.key == idempotency_key
+        ))
+        # Never replay a registration response without proving knowledge
+        # of the password. No password or fast password digest is stored.
+        if (record is not None
+                and record.request_hash == fingerprint(payload)
+                and record.response is not None
+                and verify_password(data.password, existing_user.password_hash)):
+            return record.response
+        raise HTTPException(status_code=409, detail="Email already registered")
 
-    db.commit()
-
-    return {
+    record_id, _ = claim_key(db, user_id, idempotency_key, payload)
+    response = {
         "id": user_id,
         "full_name": data.full_name,
         "email": email,
         "role": "user"
     }
+    save_response(db, record_id, response, 201)
+    db.commit()
+    return response
 
 
 @app.post(

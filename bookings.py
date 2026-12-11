@@ -1,7 +1,8 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path
+from idempotency import claim_key, save_response
 from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -214,10 +215,17 @@ def get_bookings(
     response_model=BookingResponse
 )
 def cancel_booking(
-    booking_id: int,
+    booking_id: int = Path(..., gt=0, le=2147483647),
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=255),
     db: Session = Depends(get_db),
     user: UserResponse = Depends(get_current_user)
 ):
+    record_id, cached = claim_key(db, user.id, idempotency_key, {
+        "operation": "cancel_booking", "booking_id": booking_id
+    })
+    if cached is not None:
+        return cached
+
     room_id = db.scalar(
         select(Booking.room_id).where(
             Booking.id == booking_id,
@@ -247,7 +255,10 @@ def cancel_booking(
     )
 
     if booking.status == "cancelled":
-        return booking
+        response = BookingResponse.model_validate(booking).model_dump(mode="json")
+        save_response(db, record_id, response, 200)
+        db.commit()
+        return response
 
     if booking.start_time <= datetime.now(timezone.utc):
         raise HTTPException(
@@ -263,7 +274,7 @@ def cancel_booking(
         details=f"Booking ID: {booking.id}"
     ))
 
+    response = BookingResponse.model_validate(booking).model_dump(mode="json")
+    save_response(db, record_id, response, 200)
     db.commit()
-    db.refresh(booking)
-
-    return booking
+    return response

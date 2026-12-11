@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from main import app
@@ -12,6 +13,7 @@ def register_and_login(client, email):
 
     response = client.post(
         "/auth/register",
+        headers={"Idempotency-Key": uuid4().hex},
         json={
             "full_name": "Test Student",
             "email": email,
@@ -189,7 +191,7 @@ def test_cancel_booking(client):
 
     response = client.patch(
         f"/bookings/{booking_id}/cancel",
-        headers=headers
+        headers={**headers, "Idempotency-Key": "cancel-operation"}
     )
 
     assert response.status_code == 200
@@ -299,13 +301,13 @@ def test_admin_room_management(client):
     room_id = first.json()["id"]
 
     deleted = client.delete(
-        f"/rooms/{room_id}", headers=headers
+        f"/rooms/{room_id}", headers={**headers, "Idempotency-Key": "deactivate-room"}
     )
 
     assert deleted.status_code == 200
 
     repeated = client.delete(
-        f"/rooms/{room_id}", headers=headers
+        f"/rooms/{room_id}", headers={**headers, "Idempotency-Key": "deactivate-room"}
     )
 
     assert repeated.status_code == 200
@@ -380,8 +382,59 @@ def test_duplicate_registration(client):
         "password": "TestPassword123!"
     }
 
-    first = client.post("/auth/register", json=data)
-    second = client.post("/auth/register", json=data)
+    first = client.post("/auth/register", json=data, headers={"Idempotency-Key": uuid4().hex})
+    second = client.post("/auth/register", json=data, headers={"Idempotency-Key": uuid4().hex})
 
     assert first.status_code == 201
     assert second.status_code == 409
+
+
+
+def test_registration_retry(client):
+    data = {"full_name": "Retry Student", "email": "retry@example.com", "password": "TestPassword123!"}
+    headers = {"Idempotency-Key": "register-retry"}
+    first = client.post("/auth/register", json=data, headers=headers)
+    repeated = client.post("/auth/register", json=data, headers=headers)
+    assert first.status_code == repeated.status_code == 201
+    assert first.json() == repeated.json()
+    for changed in ({**data, "password": "DifferentPassword123!"}, {**data, "full_name": "Changed Student"}):
+        assert client.post("/auth/register", json=changed, headers=headers).status_code == 409
+    assert client.post("/auth/register", json=data).status_code == 422
+
+
+def test_cancel_retry_and_audit(client):
+    from database import engine
+    from sqlalchemy import text
+    auth = register_and_login(client, "cancel-retry@example.com")
+    create_headers = {**auth, "Idempotency-Key": "create-before-cancel"}
+    first = client.post("/bookings", json=booking_data(), headers=create_headers)
+    assert first.status_code == 201
+    booking_id = first.json()["id"]
+    url = f"/bookings/{booking_id}/cancel"
+    assert client.patch(url, headers=auth).status_code == 422
+    assert client.patch(url, headers=create_headers).status_code == 409
+    headers = {**auth, "Idempotency-Key": "cancel-retry"}
+    cancelled = client.patch(url, headers=headers)
+    assert cancelled.status_code == 200
+    assert client.patch(url, headers=headers).json() == cancelled.json()
+    assert client.patch(url, headers={**auth, "Idempotency-Key": "cancel-new"}).status_code == 200
+    assert client.patch(f"/bookings/{booking_id + 1}/cancel", headers=headers).status_code == 409
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM audit_logs WHERE action = 'booking_cancelled'")) == 1
+
+
+def test_deactivate_retry(client):
+    from database import engine
+    from sqlalchemy import text
+    auth = register_and_login(client, "deactivate@example.com")
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE users SET role_id = (SELECT id FROM roles WHERE name = 'admin') WHERE email = 'deactivate@example.com'"))
+    assert client.delete("/rooms/1", headers=auth).status_code == 422
+    headers = {**auth, "Idempotency-Key": "deactivate-retry"}
+    first = client.delete("/rooms/1", headers=headers)
+    assert first.status_code == 200
+    repeated = client.delete("/rooms/1", headers=headers)
+    assert repeated.status_code == 200 and repeated.json() == first.json()
+    assert client.delete("/rooms/2", headers=headers).status_code == 409
+    assert client.delete("/rooms/1", headers={**auth, "Idempotency-Key": "deactivate-new"}).status_code == 200
+    assert {room["id"] for room in client.get("/rooms", headers=auth).json()} == {2, 3, 4, 5}

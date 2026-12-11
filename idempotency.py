@@ -9,10 +9,14 @@ from sqlalchemy.dialects.postgresql import insert
 from models import IdempotencyKey
 
 
-def claim_key(db, user_id, key, payload):
-    request_hash = hashlib.sha256(
+def fingerprint(payload):
+    return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode()
     ).hexdigest()
+
+
+def claim_key(db, user_id, key, payload):
+    request_hash = fingerprint(payload)
 
     statement = (
         insert(IdempotencyKey)

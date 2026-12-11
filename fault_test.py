@@ -18,7 +18,7 @@ def run_fault_test():
 
     with httpx.Client(base_url=BASE_URL, timeout=15) as client:
 
-        response = client.post("/auth/register", json={
+        response = client.post("/auth/register", headers={"Idempotency-Key": uuid4().hex}, json={
             "full_name": "Fault Test User",
             "email": email,
             "password": password
@@ -90,7 +90,7 @@ def run_fault_test():
             print("PASS: Redis failure fallback")
 
             response = client.patch(
-                f"/bookings/{booking_id}/cancel"
+                f"/bookings/{booking_id}/cancel", headers={"Idempotency-Key": uuid4().hex}
             )
             assert response.status_code == 200
             assert response.json()["status"] == "cancelled"
