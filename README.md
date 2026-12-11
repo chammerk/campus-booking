@@ -187,3 +187,12 @@ Course: CSS4004 — Distributed Systems
 Project: Distributed Campus Room Booking System
 
 Academic Year: 2026–2027
+
+
+
+## Technical Documentation
+
+- [System Requirements](docs/requirements.md)
+- [High-Level Design](docs/HLD.md)
+- [Low-Level Design](docs/LLD.md)
+- [Entity-Relationship Diagram](docs/ERD.md)
