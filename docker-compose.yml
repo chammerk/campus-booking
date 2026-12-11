@@ -1,0 +1,93 @@
+
+x-backend: &backend
+  build: .
+  restart: unless-stopped
+  volumes:
+    - jwt_data:/app/runtime:ro
+  depends_on:
+    postgres:
+      condition: service_healthy
+    bootstrap:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/db-check', timeout=3).close()"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: campus_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: campus_user
+      POSTGRES_PASSWORD: campus_password
+      POSTGRES_DB: campus_booking
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U campus_user -d campus_booking"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+   
+  redis:
+    image: redis:7-alpine
+    container_name: campus_redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+   
+
+  bootstrap:
+    build: .
+    command: ["python", "bootstrap.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://campus_user:campus_password@postgres:5432/campus_booking
+    volumes:
+      - jwt_data:/app/runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend1:
+    <<: *backend
+    container_name: campus_backend1
+    environment:
+      DATABASE_URL: postgresql+psycopg://campus_user:campus_password@postgres:5432/campus_booking
+      JWT_SECRET_FILE: /app/runtime/jwt_secret
+      INSTANCE_NAME: backend-1
+      REDIS_URL: redis://redis:6379/0
+
+  backend2:
+    <<: *backend
+    container_name: campus_backend2
+    environment:
+      DATABASE_URL: postgresql+psycopg://campus_user:campus_password@postgres:5432/campus_booking
+      JWT_SECRET_FILE: /app/runtime/jwt_secret
+      INSTANCE_NAME: backend-2
+      REDIS_URL: redis://redis:6379/0
+
+  nginx:
+    image: nginx:alpine
+    container_name: campus_nginx
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  jwt_data:
