@@ -247,3 +247,141 @@ def test_concurrent_booking(client):
     assert len(first_bookings.json()) + len(
         second_bookings.json()
     ) == 1
+
+
+def test_admin_room_management(client):
+    from database import engine
+    from sqlalchemy import text
+
+    headers = register_and_login(
+        client, "admin-test@example.com"
+    )
+
+    with engine.begin() as connection:
+        connection.execute(text(
+            "UPDATE users SET role_id = "
+            "(SELECT id FROM roles WHERE name = 'admin') "
+            "WHERE email = 'admin-test@example.com'"
+        ))
+
+    response = client.get("/admin/check", headers=headers)
+    assert response.status_code == 200
+
+    headers["Idempotency-Key"] = "admin-room-test"
+
+    data = {
+        "building_id": 1,
+        "room_number": "999",
+        "capacity": 50
+    }
+
+    first = client.post(
+        "/rooms", json=data, headers=headers
+    )
+
+    assert first.status_code == 201
+
+    second = client.post(
+        "/rooms", json=data, headers=headers
+    )
+
+    assert second.status_code == 201
+    assert first.json()["id"] == second.json()["id"]
+
+    conflict = client.post(
+        "/rooms",
+        json={**data, "capacity": 60},
+        headers=headers
+    )
+
+    assert conflict.status_code == 409
+
+    room_id = first.json()["id"]
+
+    deleted = client.delete(
+        f"/rooms/{room_id}", headers=headers
+    )
+
+    assert deleted.status_code == 200
+
+    repeated = client.delete(
+        f"/rooms/{room_id}", headers=headers
+    )
+
+    assert repeated.status_code == 200
+
+    rooms = client.get("/rooms", headers=headers)
+
+    assert rooms.status_code == 200
+    assert all(
+        room["id"] != room_id for room in rooms.json()
+    )
+
+
+def test_available_rooms(client):
+    headers = register_and_login(
+        client, "available@example.com"
+    )
+
+    data = booking_data()
+
+    params = {
+        "start_time": data["start_time"],
+        "end_time": data["end_time"]
+    }
+
+    response = client.get(
+        "/rooms/available",
+        params=params,
+        headers=headers
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 5
+
+    booking = client.post(
+        "/bookings",
+        json=data,
+        headers={
+            **headers,
+            "Idempotency-Key": "availability-test"
+        }
+    )
+
+    assert booking.status_code == 201
+
+    response = client.get(
+        "/rooms/available",
+        params=params,
+        headers=headers
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 4
+
+
+def test_buildings(client):
+    headers = register_and_login(
+        client, "buildings@example.com"
+    )
+
+    response = client.get(
+        "/buildings", headers=headers
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+
+
+def test_duplicate_registration(client):
+    data = {
+        "full_name": "Test Student",
+        "email": "duplicate@example.com",
+        "password": "TestPassword123!"
+    }
+
+    first = client.post("/auth/register", json=data)
+    second = client.post("/auth/register", json=data)
+
+    assert first.status_code == 201
+    assert second.status_code == 409
