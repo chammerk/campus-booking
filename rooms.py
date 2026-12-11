@@ -4,6 +4,8 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 from cache import get_cache, set_cache
+from fastapi import Header
+from idempotency import claim_key, save_response
 
 from database import get_db
 from models import Building, Room, Booking
@@ -62,6 +64,7 @@ def get_rooms(
     return db.scalars(query.order_by(Room.id)).all()
 
 
+
 @router.post(
     "/rooms",
     response_model=RoomResponse,
@@ -69,9 +72,28 @@ def get_rooms(
 )
 def create_room(
     data: RoomCreate,
+    idempotency_key: str = Header(
+        ...,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=255
+    ),
     db: Session = Depends(get_db),
     admin: UserResponse = Depends(require_admin)
 ):
+    record_id, cached = claim_key(
+        db,
+        admin.id,
+        idempotency_key,
+        {
+            "operation": "create_room",
+            **data.model_dump()
+        }
+    )
+
+    if cached is not None:
+        return cached
+
     building = db.get(Building, data.building_id)
 
     if building is None:
@@ -106,10 +128,15 @@ def create_room(
             detail="Room already exists"
         )
 
-    db.commit()
-    db.refresh(room)
+    response = RoomResponse.model_validate(
+        room
+    ).model_dump(mode="json")
 
-    return room
+    save_response(db, record_id, response, 201)
+
+    db.commit()
+
+    return response
 
 
 @router.delete("/rooms/{room_id}")
